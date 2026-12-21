@@ -1768,11 +1768,7 @@ extension ConsentManager {
 
     /// Every configured category's NEUTRAL value, from ``getDefaultPreferences()``. Empty with no config.
     private func neutralCategoryValues() -> [String: Bool] {
-        var values: [String: Bool] = [:]
-        for option in getDefaultPreferences()?.cookieOptions ?? [] {
-            values[option.gtmKey] = option.isEnabled
-        }
-        return values
+        getDefaultPreferences().map(Self.cookieOptionsMap) ?? [:]
     }
 
     /// Remove the stored explicit choice so reads fall through to the config default via the
