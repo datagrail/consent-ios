@@ -89,6 +89,32 @@ final class UniversalConsentConcurrentLoginTests: XCTestCase {
         XCTAssertNil(storage.loadPreferences())
     }
 
+    /// The manager is freed (for example by a re-initialize) while a login is in flight: every waiting
+    /// call still completes, with `.notInitialized`, instead of never calling back.
+    func testWaitingLoginsCompleteWhenTheManagerIsFreedMidCall() throws {
+        network.records = [try hash(userA): record(marketing: true)]
+        network.deferUniversalConsentGets = true
+        var results: [Result<Void, ConsentError>] = []
+        let done = expectation(description: "both")
+        done.expectedFulfillmentCount = 2
+        for user in [userA, userB] {
+            sut.syncUserIdentifier(user, apiKey: testApiKey, trackingSignal: .authorized) {
+                results.append($0)
+                done.fulfill()
+            }
+        }
+
+        sut = nil
+        network.answerNextGet()
+        wait(for: [done], timeout: 1.0)
+
+        XCTAssertEqual(results.count, 2)
+        for result in results {
+            guard case .failure(.notInitialized) = result else { return XCTFail("expected .notInitialized") }
+        }
+        XCTAssertEqual(network.getCount, 1)
+    }
+
     /// Many logins fired at once from many threads, with replies arriving in random order. Whatever
     /// order they run in, the device ends bound to one identity and stores exactly that identity's
     /// record, and the last call to complete is the one it is bound to.

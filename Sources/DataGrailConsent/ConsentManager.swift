@@ -791,12 +791,9 @@ extension ConsentManager {
                 completion(.failure(.notInitialized))
                 return done()
             }
-            guard self.identityGate.snapshot.generation == calledAtGeneration else {
-                completion(.failure(IdentityGate.superseded))
-                return done()
-            }
             self.runSyncUserIdentifier(
                 identifier,
+                calledAtGeneration: calledAtGeneration,
                 apiKey: apiKey,
                 trackingSignal: trackingSignal,
                 getSignature: getSignature,
@@ -810,8 +807,9 @@ extension ConsentManager {
 
     /// One ``syncUserIdentifier`` call, run by ``syncQueue`` once every earlier call has completed.
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
-    private func runSyncUserIdentifier(
+    private func runSyncUserIdentifier( // swiftlint:disable:this function_parameter_count
         _ identifier: String,
+        calledAtGeneration: Int,
         apiKey: String,
         trackingSignal: TrackingSignal,
         getSignature: UniversalConsentSignatureProvider?,
@@ -829,6 +827,12 @@ extension ConsentManager {
         // The snapshot also records the setCcpaOptout revision, so a setter call made mid-flight
         // is recognized as newer than both the record and this pre-read capture (TRUST-2591).
         let snapshot = identityGate.snapshot
+        // A logout made while this call waited in ``syncQueue`` supersedes it. Checked on the run's
+        // own snapshot, so a logout cannot land between the check and the snapshot.
+        guard snapshot.generation == calledAtGeneration else {
+            completion(.failure(IdentityGate.superseded))
+            return
+        }
         // Capture the stored local choice BEFORE rehydrate overwrites storage with the
         // signal-reconciled view. nil means the user has recorded no local choice yet.
         let storedChoice = storage.loadPreferences()
@@ -1920,8 +1924,10 @@ final class SerialSyncQueue {
         start(job)
     }
 
+    /// `done` holds the queue strongly: if the manager that owns it is freed while a job runs, the
+    /// waiting jobs still start and complete their callers (with `.notInitialized`).
     private func start(_ job: Job) {
-        job { [weak self] in self?.finish() }
+        job { self.finish() }
     }
 
     private func finish() {
