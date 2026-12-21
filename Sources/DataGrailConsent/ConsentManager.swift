@@ -1363,7 +1363,8 @@ extension ConsentManager {
     /// - Miss: yes — seed the first record from the explicit choice, on login and re-sync alike.
     /// - Found, login: no — the record wins and has already been adopted.
     /// - Found, re-sync after a local change: yes, if the change was made AFTER the record's latest
-    ///   decision (TRUST-3223) and the map differs from the record's (otherwise nothing to send). A
+    ///   decision (TRUST-3223) and the map differs from the record's or the change is also newer
+    ///   than its `updated_at` (a re-confirmation, sent with its own time). A
     ///   local change that is not newer — a stale device returning after the user changed their
     ///   choice elsewhere — keeps the record the rehydrate adopted, so it can never undo a newer
     ///   revocation. A signal-only record (no raw choice) holds no category decision to undo, so the
@@ -1395,7 +1396,13 @@ extension ConsentManager {
            !Self.isNewer(decisionTs, than: outcome.recordUpdatedAt) {
             return false
         }
-        return !Self.cookieOptionsMatch(choice, raw, neutral: neutralCategoryValues())
+        // An equal map has nothing to send only when it is no newer than `updated_at`: an older SDK's
+        // adopt stamp, which a CCPA-only write can leave above the category time. A choice re-made
+        // here after the last read is stamped now, normally above `updated_at`, so it is written with
+        // its own time rather than adopted and restamped to the category time (TRUST-3364 review, as
+        // web and React Native). An unknown `updated_at` keeps the skip.
+        return Self.isNewer(decisionTs, than: outcome.recordUpdatedAt)
+            || !Self.cookieOptionsMatch(choice, raw, neutral: neutralCategoryValues())
     }
 
     /// The write a RE-SYNC that writes nothing else sends to flush a pending CCPA choice

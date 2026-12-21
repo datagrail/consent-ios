@@ -478,6 +478,48 @@ extension UniversalConsentDecisionTsTests {
         XCTAssertEqual(storedMarketing(), true, "the record is adopted")
     }
 
+    /// The user re-made the record's own choice on this device after the last read: it is written
+    /// with its own time, not skipped as equal and restamped down to the category time.
+    func testAnEqualChoiceReMadeAfterUpdatedAtIsWrittenWithItsOwnTime() throws {
+        try bindAfterFirstSync()
+        try save(marketing: true)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(
+            marketing: true,
+            updatedAt: localTs - 30,
+            decisionTsByCategory: categoryTimes(essential: localTs - 60, marketing: localTs - 60)
+        ))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get, .post])
+        XCTAssertEqual((writtenBody()?["decision_ts"] as? NSNumber)?.int64Value, localTs)
+        XCTAssertEqual(storage.loadDecisionTs(), localTs, "the re-confirmation keeps its time")
+    }
+
+    /// An equal choice no newer than `updated_at` (an older SDK stamped its adopt copy with it, and a
+    /// CCPA-only write left that above the category time) has nothing to send: it is adopted.
+    func testAnEqualChoiceNoNewerThanUpdatedAtIsNotWritten() throws {
+        try bindAfterFirstSync()
+        try save(marketing: true)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        for updatedAt in [localTs, localTs + 30] {
+            network.methods = []
+            storage.saveDecisionTs(localTs)
+            storage.clearSyncState()
+            network.getResult = .success(foundRecordJSON(
+                marketing: true,
+                updatedAt: updatedAt,
+                decisionTsByCategory: categoryTimes(essential: localTs - 60, marketing: localTs - 60)
+            ))
+            XCTAssertNoThrow(try sync().get())
+
+            XCTAssertEqual(network.methods, [.get], "updated_at \(updatedAt - localTs) s after the stamp")
+            XCTAssertEqual(storage.loadDecisionTs(), localTs - 60)
+        }
+    }
+
     private func categoryTimes(essential: Int64, marketing: Int64) -> String {
         #"{"dg-category-essential": \#(essential), "dg-category-marketing": \#(marketing)}"#
     }
