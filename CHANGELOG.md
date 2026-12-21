@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- SDK requests now reject any certificate chain that uses one of the eight compromised eMudhra intermediate CA keys (EM DV/OV/EV TLS CA - G3B/G3C, EM OV CS CA - G3B/G3C, including their Sectigo cross-signs) or emSign Root TLS CA - G3, even when the device still trusts them. Apple's own block misses the G3B chains through emSign Root TLS CA - G3, and devices that cannot refresh Apple's revocation data miss all of them. `NetworkClient()` now uses `NetworkClient.sdkSession`, a dedicated `URLSession` whose delegate runs the system trust evaluation, then cancels the connection before any request is sent when a certificate in the chain has a blocked SubjectPublicKeyInfo SHA-256. The request fails with `.networkError`. `NetworkClient(session:)` with your own session is unchanged and does not get this check (TRUST-3284).
+
 ## [2.0.0] - 2026-11-20
 
 Major release. See "Upgrading to 2.0.0" in the README for upgrade steps.

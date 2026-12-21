@@ -12,7 +12,15 @@ public enum HTTPMethod: String {
 public class NetworkClient {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    /// The SDK's default session: system trust, plus it rejects any chain that uses a compromised
+    /// eMudhra CA key (TRUST-3284).
+    public static let sdkSession = URLSession(
+        configuration: .default,
+        delegate: DistrustingSessionDelegate(),
+        delegateQueue: nil
+    )
+
+    public init(session: URLSession = NetworkClient.sdkSession) {
         self.session = session
     }
 
