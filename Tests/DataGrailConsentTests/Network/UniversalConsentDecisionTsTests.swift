@@ -342,12 +342,17 @@ final class UniversalConsentDecisionTsTests: XCTestCase {
         SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func foundRecordJSON(marketing: Bool, updatedAt: Int64?, ccpaOptout: Bool = false) -> Data {
-        let updatedAtEntry = updatedAt.map { seconds -> String in
+    private func foundRecordJSON(
+        marketing: Bool,
+        updatedAt: Int64?,
+        ccpaOptout: Bool = false,
+        decisionTsByCategory: String? = nil
+    ) -> Data {
+        let updatedAtEntry = (updatedAt.map { seconds -> String in
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             return #", "updated_at": "\#(iso.string(from: Date(timeIntervalSince1970: TimeInterval(seconds))))""#
-        } ?? ""
+        } ?? "") + (decisionTsByCategory.map { #", "decision_ts_by_category": \#($0)"# } ?? "")
         return Data("""
         {
           "status": "found",
@@ -364,6 +369,94 @@ final class UniversalConsentDecisionTsTests: XCTestCase {
           "ccpa_optout": \(ccpaOptout)\(updatedAtEntry)
         }
         """.utf8)
+    }
+}
+
+// MARK: - Per-category decision times (TRUST-3364)
+
+@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+extension UniversalConsentDecisionTsTests {
+    /// A CCPA-only write elsewhere moved the record's `updated_at` past this device's choice, but no
+    /// category was decided after it: the choice is newer than every category and is written.
+    func testAChoiceNewerThanEveryCategoryIsWrittenThoughACcpaWriteMovedUpdatedAt() throws {
+        try bindAfterFirstSync()
+        try save(marketing: false)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(
+            marketing: true,
+            updatedAt: localTs + 60,
+            decisionTsByCategory: categoryTimes(essential: localTs - 60, marketing: localTs - 60)
+        ))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get, .post])
+        XCTAssertEqual((writtenBody()?["decision_ts"] as? NSNumber)?.int64Value, localTs)
+        XCTAssertEqual(storedMarketing(), false, "the newer local choice is kept")
+    }
+
+    /// A category decided on the record after this device's choice wins: adopted, nothing written,
+    /// and the copy takes the category's time, not the later `updated_at`.
+    func testACategoryDecidedAfterTheLocalChoiceIsAdoptedWithItsTime() throws {
+        try bindAfterFirstSync()
+        try save(marketing: true)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(
+            marketing: false,
+            updatedAt: localTs + 60,
+            decisionTsByCategory: categoryTimes(essential: localTs - 60, marketing: localTs + 30)
+        ))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get])
+        XCTAssertEqual(storedMarketing(), false)
+        XCTAssertEqual(storage.loadDecisionTs(), localTs + 30)
+    }
+
+    /// An older edge sends no `decision_ts_by_category`: the check falls back to `updated_at`.
+    func testWithNoPerCategoryTimesUpdatedAtDecides() throws {
+        try bindAfterFirstSync()
+        try save(marketing: true)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(marketing: false, updatedAt: localTs + 60))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get])
+        XCTAssertEqual(storedMarketing(), false)
+        XCTAssertEqual(storage.loadDecisionTs(), localTs + 60)
+    }
+
+    /// A map that misses a category the record carries is not trusted: `updated_at` decides.
+    func testAPerCategoryMapMissingACategoryFallsBackToUpdatedAt() throws {
+        try assertFallsBackToUpdatedAt(decisionTsByCategory: #"{"dg-category-essential": 1}"#)
+    }
+
+    /// A map that is not a map of numbers decodes as absent, and the record still decodes.
+    func testAMalformedPerCategoryMapFallsBackToUpdatedAt() throws {
+        try assertFallsBackToUpdatedAt(decisionTsByCategory: #"{"dg-category-marketing": "soon"}"#)
+    }
+
+    private func categoryTimes(essential: Int64, marketing: Int64) -> String {
+        #"{"dg-category-essential": \#(essential), "dg-category-marketing": \#(marketing)}"#
+    }
+
+    private func assertFallsBackToUpdatedAt(decisionTsByCategory: String) throws {
+        try bindAfterFirstSync()
+        try save(marketing: true)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(
+            marketing: false,
+            updatedAt: localTs + 60,
+            decisionTsByCategory: decisionTsByCategory
+        ))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get])
+        XCTAssertEqual(storedMarketing(), false)
+        XCTAssertEqual(storage.loadDecisionTs(), localTs + 60)
     }
 }
 

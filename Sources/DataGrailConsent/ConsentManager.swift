@@ -613,7 +613,7 @@ extension ConsentManager {
                     found: true,
                     raw: raw,
                     ccpaOptout: record.ccpaOptout,
-                    recordDecisionTs: record.updatedAtSeconds
+                    recordDecisionTs: record.categoryDecisionSeconds
                 )
                 do {
                     // With a `snapshot`, persist only if no logout landed mid-read: the check and the
@@ -644,7 +644,7 @@ extension ConsentManager {
                         try storage.savePreferences(effective)
                         // The adopted choice was made when the record says, not now (TRUST-3223), so a
                         // later re-sync cannot mistake this copy for a change newer than the record.
-                        if let recordDecisionTs = record.updatedAtSeconds {
+                        if let recordDecisionTs = record.categoryDecisionSeconds {
                             storage.saveDecisionTs(recordDecisionTs)
                         } else {
                             storage.clearDecisionTs()
@@ -1232,8 +1232,9 @@ extension ConsentManager {
         let raw: ConsentPreferences?
         let ccpaOptout: Bool
         var saveRevision: Int?
-        /// The record's latest decision time (its `updated_at`, unix seconds); `nil` on a miss, a
-        /// signal-only record, or when the record carries no usable `updated_at`.
+        /// When the record's categories were last decided (unix seconds, TRUST-3364: from
+        /// `decision_ts_by_category`, else its `updated_at`); `nil` on a miss, a signal-only record,
+        /// or when the record carries no usable time.
         var recordDecisionTs: Int64?
         /// Why the found record's choice was not stored (`nil` when it was): a re-sync writes the kept
         /// local choice over it.
@@ -1523,9 +1524,9 @@ extension ConsentManager {
     }
 
     /// Whether a local choice made at `local` is strictly newer than a record whose latest decision
-    /// is `record`. `updated_at` is the latest decision across ALL the record's registers, categories
-    /// and record-level fields such as `ccpa_optout` alike, so this is a conservative bound (the read
-    /// exposes no per-category times) that errs toward adopting.
+    /// is `record`: the record's latest category decision (TRUST-3364), which a CCPA-only write does
+    /// not move. With no per-category times (an older edge) it is `updated_at`, the latest decision
+    /// across ALL the record's registers, a conservative bound that errs toward adopting.
     static func isNewer(_ local: Int64?, than record: Int64?) -> Bool {
         guard let local, let record else { return false }
         return local > record
