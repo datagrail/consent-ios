@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Universal Consent re-sync compares a local category choice with the record's per-category decision times (`decision_ts_by_category`, TRUST-3364), not its `updated_at`. A CCPA-only write from another device moves `updated_at` but no category, so a newer unsynced category choice on this device was adopted over. An adopted copy now takes the record's latest category time. With an older edge that sends no per-category times, `updated_at` decides as before. While a `setCcpaOptout` choice is pending sync, the change must also be newer than `updated_at`, so the pending choice is never carried at an older time. Known limit: a local change in one category is still adopted over when another category on the record is newer.
+
 ## [2.0.0] - 2026-11-20
 
 Major release. See "Upgrading to 2.0.0" in the README for upgrade steps.
