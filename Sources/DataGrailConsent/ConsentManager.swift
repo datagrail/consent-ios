@@ -20,6 +20,10 @@ public class ConsentManager {
     /// network round-trip outlives a logout cannot persist, notify, write, or rebind after it.
     fileprivate let identityGate = IdentityGate()
 
+    /// Runs ``syncUserIdentifier`` calls one at a time (TRUST-3076), so two logins never interleave
+    /// their persist and bind steps.
+    private let syncQueue = SerialSyncQueue()
+
     /// Current loaded configuration (read-only)
     public var config: ConsentConfig? {
         currentConfig
@@ -767,6 +771,11 @@ extension ConsentManager {
     /// - Parameter onRehydrated: Invoked with the effective local preferences exactly when this
     ///   call rewrote local state — a record was adopted, or local state returned to neutral —
     ///   and never for a no-op, so the adapter can fire its consent-changed listener.
+    ///
+    /// Calls run one at a time, in call order (TRUST-3076). A call made while another is in flight
+    /// starts only after that one completes, so two logins never interleave: storage can never hold
+    /// one identity's consent while the binding names another. A ``clearUserIdentifier()`` or
+    /// ``reset()`` made while a call waits supersedes it, as it does a call in flight.
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     func syncUserIdentifier(
         _ identifier: String,
@@ -774,6 +783,37 @@ extension ConsentManager {
         trackingSignal: TrackingSignal = TrackingSignalReader.current(),
         getSignature: UniversalConsentSignatureProvider? = nil,
         onRehydrated: ((ConsentPreferences) -> Void)? = nil,
+        completion: @escaping (Result<Void, ConsentError>) -> Void
+    ) {
+        let calledAtGeneration = identityGate.snapshot.generation
+        syncQueue.enqueue { [weak self] done in
+            guard let self else {
+                completion(.failure(.notInitialized))
+                return done()
+            }
+            self.runSyncUserIdentifier(
+                identifier,
+                calledAtGeneration: calledAtGeneration,
+                apiKey: apiKey,
+                trackingSignal: trackingSignal,
+                getSignature: getSignature,
+                onRehydrated: onRehydrated
+            ) { result in
+                completion(result)
+                done()
+            }
+        }
+    }
+
+    /// One ``syncUserIdentifier`` call, run by ``syncQueue`` once every earlier call has completed.
+    @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
+    private func runSyncUserIdentifier( // swiftlint:disable:this function_parameter_count
+        _ identifier: String,
+        calledAtGeneration: Int,
+        apiKey: String,
+        trackingSignal: TrackingSignal,
+        getSignature: UniversalConsentSignatureProvider?,
+        onRehydrated: ((ConsentPreferences) -> Void)?,
         completion: @escaping (Result<Void, ConsentError>) -> Void
     ) {
         // Snapshot the identity generation BEFORE reading any state this login depends on, so the
@@ -787,6 +827,12 @@ extension ConsentManager {
         // The snapshot also records the setCcpaOptout revision, so a setter call made mid-flight
         // is recognized as newer than both the record and this pre-read capture (TRUST-2591).
         let snapshot = identityGate.snapshot
+        // A logout made while this call waited in ``syncQueue`` supersedes it. Checked on the run's
+        // own snapshot, so a logout cannot land between the check and the snapshot.
+        guard snapshot.generation == calledAtGeneration else {
+            completion(.failure(IdentityGate.superseded))
+            return
+        }
         // Capture the stored local choice BEFORE rehydrate overwrites storage with the
         // signal-reconciled view. nil means the user has recorded no local choice yet.
         let storedChoice = storage.loadPreferences()
@@ -1853,6 +1899,47 @@ final class IdentityGate {
         if let generation, generation != current { return false }
         try body()
         return true
+    }
+}
+
+/// Runs async jobs one at a time, in enqueue order (TRUST-3076). A job gets a `done` callback and
+/// must call it exactly once when it has finished; the next job starts only then. `done` may be
+/// called on any thread, and a job's completion may enqueue another job.
+final class SerialSyncQueue {
+    typealias Job = (_ done: @escaping () -> Void) -> Void
+
+    private let lock = NSLock()
+    private var running = false
+    private var waiting: [Job] = []
+
+    func enqueue(_ job: @escaping Job) {
+        lock.lock()
+        if running {
+            waiting.append(job)
+            lock.unlock()
+            return
+        }
+        running = true
+        lock.unlock()
+        start(job)
+    }
+
+    /// `done` holds the queue strongly: if the manager that owns it is freed while a job runs, the
+    /// waiting jobs still start and complete their callers (with `.notInitialized`).
+    private func start(_ job: Job) {
+        job { self.finish() }
+    }
+
+    private func finish() {
+        lock.lock()
+        guard !waiting.isEmpty else {
+            running = false
+            lock.unlock()
+            return
+        }
+        let next = waiting.removeFirst()
+        lock.unlock()
+        start(next)
     }
 }
 
