@@ -26,6 +26,7 @@ let package = Package(
                 .copy("Resources/config-no-sync-ot.json"),
                 .copy("Resources/config-cpra-us-ca.json"),
                 .copy("Resources/config-gdpr-fr.json"),
+                .copy("Resources/tls"),
             ]
         ),
     ]
