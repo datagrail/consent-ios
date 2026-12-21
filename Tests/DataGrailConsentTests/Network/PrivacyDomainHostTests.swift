@@ -41,11 +41,21 @@ final class PrivacyDomainHostTests: XCTestCase {
         instance.acceptAll { _ in saved.fulfill() }
         wait(for: [saved], timeout: 2.0)
 
+        // A miss with an explicit local choice: the login writes that choice to the record.
+        let login = expectation(description: "setUserIdentifier")
+        instance.setUserIdentifier("user-1", apiKey: "app-key", trackingSignal: .notDetermined) { _ in
+            login.fulfill()
+        }
+        wait(for: [login], timeout: 2.0)
+
         let apiRequests = network.requests.filter { $0.url != configUrl }
-        XCTAssertTrue(
-            apiRequests.contains { $0.url.path == "/universal_consent" && $0.headers["X-DG-Api-Key"] == "app-key" },
-            "the Universal Consent read should have been sent with the API key"
-        )
+        let ucRequests = apiRequests.filter { $0.url.path == "/universal_consent" }
+        XCTAssertTrue(ucRequests.contains { $0.method == .get }, "no Universal Consent read was sent")
+        XCTAssertTrue(ucRequests.contains { $0.method == .post }, "no Universal Consent write was sent")
+        for request in ucRequests {
+            XCTAssertEqual(request.headers["X-DG-Api-Key"], "app-key")
+        }
+        XCTAssertTrue(apiRequests.contains { $0.url.path == "/save_preferences" }, "no save_preferences was sent")
         for request in apiRequests {
             XCTAssertEqual(request.url.host, "api.consentjs.datagrail.io", "\(request.url) left the configUrl host")
         }
@@ -67,6 +77,7 @@ final class PrivacyDomainHostTests: XCTestCase {
 private final class RecordingNetworkClient: NetworkClient {
     struct Request {
         let url: URL
+        let method: HTTPMethod
         let headers: [String: String]
     }
 
@@ -89,13 +100,13 @@ private final class RecordingNetworkClient: NetworkClient {
 
     override func request(
         url: URL,
-        method _: HTTPMethod = .get,
+        method: HTTPMethod = .get,
         body _: Data? = nil,
         headers: [String: String]? = nil,
         completion: @escaping (Result<Data, ConsentError>) -> Void
     ) {
         lock.lock()
-        recorded.append(Request(url: url, headers: headers ?? [:]))
+        recorded.append(Request(url: url, method: method, headers: headers ?? [:]))
         lock.unlock()
         completion(.success(url == configUrl ? config : Data(#"{"status":"not_found"}"#.utf8)))
     }
