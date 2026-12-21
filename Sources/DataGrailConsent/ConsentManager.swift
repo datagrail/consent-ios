@@ -128,7 +128,7 @@ public class ConsentManager {
     }
 
     /// Get categories with their current consent state
-    /// Returns saved preferences if available, otherwise returns default preferences from initialCategories
+    /// Returns saved preferences if available, otherwise the neutral default (``getDefaultPreferences()``)
     /// - Returns: Consent preferences representing the current category state
     public func getCategories() -> ConsentPreferences? {
         if let saved = storage.loadPreferences() {
@@ -139,7 +139,7 @@ public class ConsentManager {
 
     /// Get all category GTM keys from config
     /// Combines initialCategories.initial with any categories found in consent layers
-    private func getAllCategoryKeys(_ config: ConsentConfig) -> [String] {
+    static func allCategoryKeys(_ config: ConsentConfig) -> [String] {
         var categories = Set<String>()
 
         // Add categories from initialCategories
@@ -159,21 +159,28 @@ public class ConsentManager {
         return Array(categories)
     }
 
-    /// Get default preferences based on configuration
-    /// - Returns: Default preferences with initial categories enabled
+    /// Get default preferences based on configuration: the NEUTRAL state before any choice
+    /// (TRUST-3077). Every configured category, on when it is essential or in
+    /// `initialCategories.initial`, off otherwise. The one no-choice default: ``getCategories()``,
+    /// ``isCategoryEnabled(_:)``, a login's fill of categories a record omits, and the payload
+    /// ``clearUserIdentifier()`` hands the listener all read it.
+    /// - Returns: Default preferences, sorted by gtmKey; `nil` with no config
     public func getDefaultPreferences() -> ConsentPreferences? {
         guard let config = currentConfig else {
             return nil
         }
+        return Self.neutralPreferences(config: config)
+    }
 
-        let cookieOptions = getAllCategoryKeys(config).map { category in
-            CategoryConsent(gtmKey: category, isEnabled: true)
+    /// The neutral no-choice preferences for `config` (see ``getDefaultPreferences()``). Static so the
+    /// banner's fallback builds the same value.
+    static func neutralPreferences(config: ConsentConfig) -> ConsentPreferences {
+        let essential = Set(essentialCategoryKeys(config))
+        let initial = Set(config.initialCategories.initial)
+        let cookieOptions = allCategoryKeys(config).sorted().map { key in
+            CategoryConsent(gtmKey: key, isEnabled: essential.contains(key) || initial.contains(key))
         }
-
-        return ConsentPreferences(
-            isCustomised: false,
-            cookieOptions: cookieOptions
-        )
+        return ConsentPreferences(isCustomised: false, cookieOptions: cookieOptions)
     }
 
     /// Save consent preferences
@@ -238,15 +245,15 @@ public class ConsentManager {
     /// - Returns: true if enabled, false otherwise
     public func isCategoryEnabled(_ category: String) -> Bool {
         guard let preferences = storage.loadPreferences() else {
-            // No preferences - check if it's in initial categories
-            return currentConfig?.initialCategories.initial.contains(category) ?? false
+            // No choice: the neutral default (TRUST-3077). A category the config does not know is off.
+            return getDefaultPreferences()?.isCategoryEnabled(category) ?? false
         }
 
         return preferences.isCategoryEnabled(category)
     }
 
     /// Normalize element type by removing ConsentLayer prefix and Element suffix
-    private func normalizeElementType(_ type: String) -> String {
+    private static func normalizeElementType(_ type: String) -> String {
         type.replacingOccurrences(of: "ConsentLayer", with: "")
             .replacingOccurrences(of: "Element", with: "")
             .lowercased()
@@ -273,7 +280,11 @@ public class ConsentManager {
         guard let config = currentConfig else {
             return []
         }
+        return Self.essentialCategoryKeys(config)
+    }
 
+    /// ``getEssentialCategories()`` for `config`.
+    static func essentialCategoryKeys(_ config: ConsentConfig) -> [String] {
         var essentialKeys: [String] = []
 
         // Layer categories: alwaysOn OR gtmKey contains "essential" (matches android).
@@ -1733,8 +1744,8 @@ extension ConsentManager {
 
     /// Complete a record just adopted on a LOGIN so it REPLACES local state rather than merging:
     /// every configured category the record omits takes its neutral value — the one
-    /// ``isCategoryEnabled(_:)`` reads with no stored choice (`initialCategories.initial`), with
-    /// essential always on — instead of reading as disabled. The rehydrate already overwrote the
+    /// ``getDefaultPreferences()`` gives and ``isCategoryEnabled(_:)`` reads with no stored choice
+    /// (TRUST-3077) — instead of reading as disabled. The rehydrate already overwrote the
     /// stored choice, so no prior local value survives; this only fills the gaps.
     private func fillOmittedCategoriesWithNeutral() {
         guard let adopted = storage.loadPreferences() else { return }
@@ -1755,15 +1766,11 @@ extension ConsentManager {
         }
     }
 
-    /// Every configured category's NEUTRAL value: what ``isCategoryEnabled(_:)`` reads with no
-    /// stored choice (`initialCategories.initial`), with essential always on. Empty with no config.
+    /// Every configured category's NEUTRAL value, from ``getDefaultPreferences()``. Empty with no config.
     private func neutralCategoryValues() -> [String: Bool] {
-        guard let config = currentConfig else { return [:] }
-        let essential = Set(getEssentialCategories())
-        let initial = Set(config.initialCategories.initial)
         var values: [String: Bool] = [:]
-        for key in getAllCategoryKeys(config) {
-            values[key] = essential.contains(key) || initial.contains(key)
+        for option in getDefaultPreferences()?.cookieOptions ?? [] {
+            values[option.gtmKey] = option.isEnabled
         }
         return values
     }

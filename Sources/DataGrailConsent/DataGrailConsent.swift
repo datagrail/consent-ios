@@ -207,7 +207,8 @@ public class DataGrailConsent {
     }
 
     /// Get categories with their current consent state
-    /// Returns saved preferences if available, otherwise returns default preferences from initialCategories
+    /// Returns saved preferences if available, otherwise the neutral default: essential categories and
+    /// `initialCategories.initial` on, the rest off (the same values ``isCategoryEnabled(_:)`` reads)
     /// Use this to always get category status regardless of whether the user has saved consent
     /// - Returns: Consent preferences representing the current category state
     /// - Throws: ConsentError.notInitialized if SDK not initialized

@@ -68,19 +68,8 @@
             self.textStyleConfig = textStyleConfig
             currentLayerKey = config.layout.firstLayerId
 
-            // Build default preferences from initialCategories
-            let allCategoryKeys = Self.getAllCategoryKeys(config)
-            preferences =
-                initialPreferences
-                    ?? ConsentPreferences(
-                        isCustomised: false,
-                        cookieOptions: allCategoryKeys.map { gtmKey in
-                            CategoryConsent(
-                                gtmKey: gtmKey,
-                                isEnabled: true // Default to enabled
-                            )
-                        }
-                    )
+            // With no preferences passed, start from the SDK's one neutral default (TRUST-3077).
+            preferences = initialPreferences ?? ConsentManager.neutralPreferences(config: config)
             self.completion = completion
 
             super.init(nibName: nil, bundle: nil)

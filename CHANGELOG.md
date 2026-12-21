@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavior change (TRUST-3077):** one neutral default before any consent choice. Every configured category is on when it is essential (`always_on`, or "essential" in its gtmKey) or listed in `initialCategories.initial`, and off otherwise. `getDefaultPreferences()`, `getCategories()` with no stored choice, `isCategoryEnabled(_:)` with no stored choice, the preferences `clearUserIdentifier()` hands the consent-changed listener, a login's fill of categories a found record omits, and the banner's starting toggles all use it. Before, `getDefaultPreferences()` and `getCategories()` (and so the banner's starting toggles and the `clearUserIdentifier()` payload) reported every category on, while `isCategoryEnabled(_:)` reported only `initialCategories.initial` and left an essential category outside it off. This matches consent-android, which reports only `initialCategories.initial` as on. Hosts that read `getCategories()` before any choice now see non-initial categories off. A stored choice is not changed or migrated: it loads and reads exactly as before. `getDefaultPreferences()` now lists categories sorted by gtmKey.
+
 ### Fixed
 
 - Concurrent `setUserIdentifier` calls no longer interleave (TRUST-3076). Before, two logins for different identities in flight at once could leave storage holding one identity's consent while the device was bound to the other. Calls now run one at a time, in call order: a call made while another is in flight starts once that one completes, so the device ends bound to the last call's identity with that identity's consent. A `clearUserIdentifier()` or `reset()` made while a call waits supersedes it, as it already did a call in flight.

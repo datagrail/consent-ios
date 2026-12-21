@@ -135,12 +135,12 @@ final class ConsentManagerTests: XCTestCase {
             "Should have 5 categories from initialCategories.initial + consent layers"
         )
 
-        // Verify all categories are enabled
+        // Neutral (TRUST-3077): initialCategories.initial and essential on, the rest off
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-essential"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-performance"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-functional"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-marketing"))
-        XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-mystery-category"))
+        XCTAssertFalse(unwrappedPreferences.isCategoryEnabled("dg-category-mystery-category"))
     }
 
     // MARK: - getCategories Tests
@@ -172,12 +172,12 @@ final class ConsentManagerTests: XCTestCase {
         )
         XCTAssertEqual(unwrappedPreferences.cookieOptions.count, 5)
 
-        // All categories from initialCategories.initial + consent layers should be enabled
+        // Neutral (TRUST-3077): initialCategories.initial and essential on, the rest off
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-essential"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-performance"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-functional"))
         XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-marketing"))
-        XCTAssertTrue(unwrappedPreferences.isCategoryEnabled("dg-category-mystery-category"))
+        XCTAssertFalse(unwrappedPreferences.isCategoryEnabled("dg-category-mystery-category"))
     }
 
     func testGetCategories_WithSavedPreferences_ReturnsSavedPreferences() throws {
@@ -315,7 +315,7 @@ final class ConsentManagerTests: XCTestCase {
             return
         }
         XCTAssertTrue(
-            unwrappedPreferences.isCategoryEnabled("dg-category-mystery-category"),
+            unwrappedPreferences.cookieOptions.contains { $0.gtmKey == "dg-category-mystery-category" },
             "Should include categories from consent layers"
         )
     }
