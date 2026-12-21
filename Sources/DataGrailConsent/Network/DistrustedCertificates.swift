@@ -43,9 +43,13 @@ enum DistrustedSpki {
     }
 
     /// Platform evaluation first, then rejects the chain the platform built when it uses a distrusted key.
+    /// `evaluate` is a test seam: patched OS versions already reject the published chains themselves.
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
-    static func isTrusted(_ trust: SecTrust) -> Bool {
-        guard SecTrustEvaluateWithError(trust, nil) else { return false }
+    static func isTrusted(
+        _ trust: SecTrust,
+        evaluate: (SecTrust) -> Bool = { SecTrustEvaluateWithError($0, nil) }
+    ) -> Bool {
+        guard evaluate(trust) else { return false }
         return !containsDistrusted(certificateChain(trust))
     }
 

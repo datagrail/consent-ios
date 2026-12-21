@@ -99,6 +99,18 @@ final class DistrustedCertificatesTests: XCTestCase {
         }
     }
 
+    /// Patched OS versions (including CI runners) already reject the published chains, so the tests above
+    /// pass before the blocklist runs. Here system evaluation is made to pass, as on an unpatched device,
+    /// so only the blocklist can reject. Without the blocklist this test fails.
+    func testBlocklistRejectsEmudhraChainsWhenSystemEvaluationPasses() throws {
+        for (name, chain) in try emudhraChains() {
+            let trust = try serverTrust(chain, host: String(name.dropLast(".pem".count)), at: fixtureDate)
+            XCTAssertFalse(DistrustedSpki.isTrusted(trust) { _ in true }, name)
+        }
+        let normal = try serverTrust(normalChain(), host: "api.consentjs.datagrail.io", at: fixtureDate)
+        XCTAssertTrue(DistrustedSpki.isTrusted(normal) { _ in true })
+    }
+
     // MARK: - Session delegate
 
     func testDefaultNetworkClientSessionUsesDistrustingDelegate() {
