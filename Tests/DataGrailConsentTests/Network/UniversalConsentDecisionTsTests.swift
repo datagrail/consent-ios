@@ -438,6 +438,46 @@ extension UniversalConsentDecisionTsTests {
         try assertFallsBackToUpdatedAt(decisionTsByCategory: #"{"dg-category-marketing": "soon"}"#)
     }
 
+    /// A time out of range (or negative) is unusable: `updated_at` decides, and nothing traps.
+    func testAnOutOfRangePerCategoryTimeFallsBackToUpdatedAt() throws {
+        try assertFallsBackToUpdatedAt(
+            decisionTsByCategory: #"{"dg-category-essential": 1, "dg-category-marketing": 1e300}"#
+        )
+    }
+
+    func testANegativePerCategoryTimeFallsBackToUpdatedAt() throws {
+        try assertFallsBackToUpdatedAt(
+            decisionTsByCategory: #"{"dg-category-essential": 1, "dg-category-marketing": -5}"#
+        )
+    }
+
+    /// With a CCPA choice pending, a change newer than every category but older than `updated_at`
+    /// (another device's CCPA write) would carry the pending flag at the older time and lose it.
+    /// The record is adopted instead, and the pending choice is flushed alone at its own time.
+    func testWithAPendingCcpaChoiceAChangeOlderThanUpdatedAtIsAdoptedAndTheChoiceFlushedAlone() throws {
+        try bindAfterFirstSync()
+        try save(marketing: false)
+        let localTs = try XCTUnwrap(storage.loadDecisionTs())
+        storage.saveCcpaChoice(true, now: localTs + 5)
+        storage.saveCcpaWritePending(true)
+        let ccpaTs = try XCTUnwrap(storage.loadCcpaDecisionTs())
+
+        network.getResult = .success(foundRecordJSON(
+            marketing: true,
+            updatedAt: localTs + 30,
+            decisionTsByCategory: categoryTimes(essential: localTs - 60, marketing: localTs - 60)
+        ))
+        XCTAssertNoThrow(try sync().get())
+
+        XCTAssertEqual(network.methods, [.get, .post])
+        let body = try XCTUnwrap(writtenBody())
+        let written = (body["consent_preferences"] as? [String: Any])?["cookieOptions"] as? [String: Bool]
+        XCTAssertTrue(written?.isEmpty ?? true, "CCPA-only: no category is sent")
+        XCTAssertEqual(body["ccpa_optout"] as? Bool, true)
+        XCTAssertEqual((body["decision_ts"] as? NSNumber)?.int64Value, ccpaTs)
+        XCTAssertEqual(storedMarketing(), true, "the record is adopted")
+    }
+
     private func categoryTimes(essential: Int64, marketing: Int64) -> String {
         #"{"dg-category-essential": \#(essential), "dg-category-marketing": \#(marketing)}"#
     }

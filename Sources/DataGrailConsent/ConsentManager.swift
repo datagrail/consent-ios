@@ -613,7 +613,8 @@ extension ConsentManager {
                     found: true,
                     raw: raw,
                     ccpaOptout: record.ccpaOptout,
-                    recordDecisionTs: record.categoryDecisionSeconds
+                    recordDecisionTs: record.categoryDecisionSeconds,
+                    recordUpdatedAt: record.updatedAtSeconds
                 )
                 do {
                     // With a `snapshot`, persist only if no logout landed mid-read: the check and the
@@ -644,7 +645,7 @@ extension ConsentManager {
                         try storage.savePreferences(effective)
                         // The adopted choice was made when the record says, not now (TRUST-3223), so a
                         // later re-sync cannot mistake this copy for a change newer than the record.
-                        if let recordDecisionTs = record.categoryDecisionSeconds {
+                        if let recordDecisionTs = outcome.recordDecisionTs {
                             storage.saveDecisionTs(recordDecisionTs)
                         } else {
                             storage.clearDecisionTs()
@@ -1236,6 +1237,9 @@ extension ConsentManager {
         /// `decision_ts_by_category`, else its `updated_at`); `nil` on a miss, a signal-only record,
         /// or when the record carries no usable time.
         var recordDecisionTs: Int64?
+        /// The record's `updated_at` (unix seconds): the latest decision over ALL its registers, its
+        /// CCPA one included. `nil` when unknown.
+        var recordUpdatedAt: Int64?
         /// Why the found record's choice was not stored (`nil` when it was): a re-sync writes the kept
         /// local choice over it.
         var keepReason: KeepReason?
@@ -1380,6 +1384,17 @@ extension ConsentManager {
         guard binding.isResync else { return false }
         guard let raw = outcome.raw else { return true }
         guard Self.isNewer(decisionTs, than: outcome.recordDecisionTs) else { return false }
+        // A pending CCPA choice rides the write at the categories' time. Older than the record's own
+        // CCPA decision, the edge would keep the record's flag while the pending marker clears, and
+        // the next re-sync would adopt it over the user's choice. So with one pending the change must
+        // also be newer than `updated_at`, the old bound (TRUST-3364 review); otherwise the record is
+        // adopted and the pending choice is flushed alone (``pendingCcpaFlush``).
+        // shortcut: such a change is adopted over, as before TRUST-3364; send the pending choice in
+        // its own CCPA-only write after the category write instead if that case matters.
+        if Self.syncsCcpaOptout(currentConfig), storage.loadCcpaWritePending(),
+           !Self.isNewer(decisionTs, than: outcome.recordUpdatedAt) {
+            return false
+        }
         return !Self.cookieOptionsMatch(choice, raw, neutral: neutralCategoryValues())
     }
 

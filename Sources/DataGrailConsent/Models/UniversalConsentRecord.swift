@@ -135,8 +135,9 @@ public struct UniversalConsentRecord: Codable, Equatable {
     /// when the edge sent no map (an older edge), the record carries no category, or any category
     /// has no usable time in it.
     var categoryDecisionSeconds: Int64? {
-        let keys = consentPreferences?.cookieOptions.keys.map { $0 } ?? []
-        guard let byCategory = decisionTsByCategory, !keys.isEmpty else { return updatedAtSeconds }
+        guard let keys = consentPreferences?.cookieOptions.keys, !keys.isEmpty,
+              let byCategory = decisionTsByCategory
+        else { return updatedAtSeconds }
         var latest: Int64 = 0
         for key in keys {
             // A time out of Int64 range would trap on conversion, so it counts as unusable too.
