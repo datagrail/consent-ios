@@ -115,6 +115,73 @@ final class UniversalConsentConcurrentLoginTests: XCTestCase {
         XCTAssertEqual(network.getCount, 1)
     }
 
+    // MARK: - Every early-return path completes and lets the next queued call run
+
+    func testQueuedCallRunsAfterAReadFailure() throws {
+        network.failingGets = [try hash(userA)]
+        try assertQueuedCallRunsAfter(userA) {
+            guard case .failure(.networkError) = $0 else { return false }
+            return true
+        }
+    }
+
+    func testQueuedCallRunsAfterASignalOnlyRecord() throws {
+        network.records[try hash(userA)] = Data(
+            #"{"status": "found", "gpc": true, "updated_at": "2020-01-01T00:00:00.000Z"}"#.utf8
+        )
+        try assertQueuedCallRunsAfter(userA) {
+            guard case .success = $0 else { return false }
+            return true
+        }
+    }
+
+    func testQueuedCallRunsAfterAWriteFailure() throws {
+        // A miss with an explicit local choice seeds the record; that write fails.
+        try storage.savePreferences(ConsentPreferences(isCustomised: true, cookieOptions: [
+            CategoryConsent(gtmKey: "dg-category-marketing", isEnabled: true),
+        ]))
+        network.postResult = .failure(.httpError(statusCode: 500, message: "boom"))
+        try assertQueuedCallRunsAfter(userA) {
+            guard case .failure(.httpError) = $0 else { return false }
+            return true
+        }
+        XCTAssertEqual(network.postCount, 1, "A's write was sent and failed")
+    }
+
+    func testQueuedCallRunsAfterACallSupersededByLogout() throws {
+        network.records[try hash(userA)] = record(marketing: true)
+        try assertQueuedCallRunsAfter(
+            userA,
+            beforeSecondCall: { self.sut.clearUserIdentifier() },
+            firstOutcome: {
+                guard case let .failure(.validationError(message)) = $0 else { return false }
+                return message.contains("superseded")
+            }
+        )
+    }
+
+    func testQueuedCallRunsAfterANotInitializedCall() {
+        let unconfigured = ConsentManager(
+            storage: storage,
+            configService: ConfigService(networkClient: network, storage: storage),
+            consentService: ConsentService(networkClient: network, storage: storage, privacyDomain: privacyDomain)
+        )
+        var results: [Result<Void, ConsentError>] = []
+        let done = expectation(description: "both")
+        done.expectedFulfillmentCount = 2
+        for user in [userA, userB] {
+            unconfigured.syncUserIdentifier(user, apiKey: testApiKey, trackingSignal: .authorized) {
+                results.append($0)
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 1.0)
+        XCTAssertEqual(results.count, 2, "both calls complete; the second ran after the first")
+        for result in results {
+            guard case .failure(.notInitialized) = result else { return XCTFail("expected .notInitialized") }
+        }
+    }
+
     /// Many logins fired at once from many threads, with replies arriving in random order. Whatever
     /// order they run in, the device ends bound to one identity and stores exactly that identity's
     /// record, and the last call to complete is the one it is bound to.
@@ -163,6 +230,38 @@ final class UniversalConsentConcurrentLoginTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Starts a login for `first` (its read held), queues a login for B behind it, then answers the
+    /// first read. The first call must complete with an outcome `firstOutcome` accepts, and B must
+    /// then read and complete, bound to B with B's record.
+    private func assertQueuedCallRunsAfter(
+        _ first: String,
+        beforeSecondCall: () -> Void = {},
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        firstOutcome: (Result<Void, ConsentError>) -> Bool
+    ) throws {
+        let hashB = try hash(userB)
+        network.records[hashB] = record(marketing: false)
+        network.deferUniversalConsentGets = true
+        var firstResult: Result<Void, ConsentError>?
+        var secondResult: Result<Void, ConsentError>?
+        sut.syncUserIdentifier(first, apiKey: testApiKey, trackingSignal: .authorized) { firstResult = $0 }
+        beforeSecondCall()
+        sut.syncUserIdentifier(userB, apiKey: testApiKey, trackingSignal: .authorized) { secondResult = $0 }
+        XCTAssertEqual(network.pendingUserHashes, [try hash(first)], "B waits", file: file, line: line)
+
+        network.answerNextGet()
+
+        let result = try XCTUnwrap(firstResult, "the first call completed", file: file, line: line)
+        XCTAssertTrue(firstOutcome(result), "first call outcome: \(result)", file: file, line: line)
+        XCTAssertEqual(network.pendingUserHashes, [hashB], "the queued call runs", file: file, line: line)
+        network.answerNextGet()
+        let second = try XCTUnwrap(secondResult, "the queued call completed", file: file, line: line)
+        if case let .failure(error) = second { XCTFail("queued call failed: \(error)", file: file, line: line) }
+        XCTAssertEqual(storage.loadBoundUserHash(), hashB, file: file, line: line)
+        XCTAssertEqual(storedMap()["dg-category-marketing"], false, "B's record", file: file, line: line)
+    }
 
     private func storedMap() -> [String: Bool] {
         var map: [String: Bool] = [:]
@@ -217,6 +316,10 @@ private final class PerUserMockNetworkClient: NetworkClient {
     private let lock = NSLock()
     var configData = Data()
     var records: [String: Data] = [:]
+    /// Reads for these user hashes fail with a network error.
+    var failingGets: Set<String> = []
+    var postResult: Result<Data, ConsentError> = .success(Data(#"{"status":"ok"}"#.utf8))
+    private(set) var postCount = 0
     /// Hold each read until ``answerNextGet()``, in call order.
     var deferUniversalConsentGets = false
     /// Answer each read on a background queue after a random delay of up to 5 ms.
@@ -246,7 +349,13 @@ private final class PerUserMockNetworkClient: NetworkClient {
         headers _: [String: String]? = nil,
         completion: @escaping (Result<Data, ConsentError>) -> Void
     ) {
-        guard method == .get else { return completion(.success(Data(#"{"status":"ok"}"#.utf8))) }
+        guard method == .get else {
+            lock.lock()
+            postCount += 1
+            let result = postResult
+            lock.unlock()
+            return completion(result)
+        }
         guard let userHash = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "user_hash" })?.value
         else { return completion(.success(configData)) }
@@ -255,13 +364,15 @@ private final class PerUserMockNetworkClient: NetworkClient {
         getCount += 1
         inFlight += 1
         maxConcurrentGets = max(maxConcurrentGets, inFlight)
-        let data = records[userHash] ?? Data(#"{"status":"not_found"}"#.utf8)
+        let result: Result<Data, ConsentError> = failingGets.contains(userHash)
+            ? .failure(.networkError("offline"))
+            : .success(records[userHash] ?? Data(#"{"status":"not_found"}"#.utf8))
         let answer = { [weak self] in
             guard let self else { return }
             self.lock.lock()
             self.inFlight -= 1
             self.lock.unlock()
-            completion(.success(data))
+            completion(result)
         }
         if deferUniversalConsentGets {
             pending.append((userHash, answer))
