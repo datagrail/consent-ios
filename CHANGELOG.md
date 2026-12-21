@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Concurrent `setUserIdentifier` calls no longer interleave (TRUST-3076). Before, two logins for different identities in flight at once could leave storage holding one identity's consent while the device was bound to the other. Calls now run one at a time, in call order: a call made while another is in flight starts once that one completes, so the device ends bound to the last call's identity with that identity's consent. A `clearUserIdentifier()` or `reset()` made while a call waits supersedes it, as it already did a call in flight.
+
 ## [2.0.0] - 2026-11-20
 
 Major release. See "Upgrading to 2.0.0" in the README for upgrade steps.
