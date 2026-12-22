@@ -456,9 +456,16 @@ public class ConsentManager {
     /// adopt updates it: the stored view becomes what the last sync left, and the record's RAW choice
     /// what the record holds. So a later re-sync or ``setCcpaOptout(_:completion:)`` never mistakes
     /// the ATT/GPC/`ccpa_optout`-suppressed view this stores for a user change and writes it over the
-    /// user's cross-device opt-ins. For any other identity the sync state is cleared. A
+    /// user's cross-device opt-ins. On an unbound device the sync state is cleared. A
     /// ``clearUserIdentifier()`` or ``reset()`` that lands during the read supersedes it: nothing is
     /// persisted and the call fails.
+    ///
+    /// While the device is bound to a DIFFERENT identity the call fails with
+    /// ``ConsentError/validationError(_:)`` and changes nothing (TRUST-3387): call
+    /// ``DataGrailConsent/clearUserIdentifier()`` or
+    /// ``DataGrailConsent/setUserIdentifier(_:apiKey:trackingSignal:getSignature:completion:)`` first.
+    /// To read another identity's record without touching local state, use
+    /// ``fetchUniversalConsent(_:apiKey:trackingSignal:completion:)``.
     ///
     /// - Parameter completion: `true` when local state was rehydrated from a stored record.
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
@@ -565,6 +572,13 @@ extension ConsentManager {
         ) { result in
             switch result {
             case let .success(record):
+                // A bind to another identity can land during the read: the standalone call then fails
+                // whatever the record holds, a miss or a signal-only record included.
+                if recordsSyncState,
+                   let rejection = Self.anotherBoundIdentityError(storage: storage, userHash: userHash) {
+                    completion(.failure(rejection))
+                    return
+                }
                 // A miss (no record) writes nothing. A FOUND record is authoritative even when
                 // its cookieOptions map is present-but-empty (answered with zero non-essential
                 // categories) — treating that as a miss would re-prompt a user who already
@@ -619,6 +633,12 @@ extension ConsentManager {
                     // With a `snapshot`, persist only if no logout landed mid-read: the check and the
                     // write are one critical section against the logout (and against a user save).
                     let persisted = try identityGate.ifCurrent(snapshot?.generation) {
+                        // A bind to another identity can also land between the check above and here.
+                        if recordsSyncState,
+                           let rejection = Self.anotherBoundIdentityError(storage: storage, userHash: userHash) {
+                            throw rejection
+                        }
+
                         // Decided before anything is stored, so a kept local choice is never touched.
                         // The CCPA flag is its own register: adopted on either path, keep-local included,
                         // so a category write-through never carries this device's stale flag over a
@@ -692,9 +712,13 @@ extension ConsentManager {
     ///
     /// It RECORDS the persisted sync state (`recordsSyncState: true`): when the record is persisted
     /// for the identity the device is bound to, the stored view and the record's raw choice become
-    /// that identity's last sync, exactly as an adopt by ``syncUserIdentifier`` leaves them; for any
-    /// other identity the sync state is cleared. It records it inside the persist's critical section
+    /// that identity's last sync, exactly as an adopt by ``syncUserIdentifier`` leaves them; on an
+    /// unbound device the sync state is cleared. It records it inside the persist's critical section
     /// with no save-revision check, which is right only because nothing follows the persist.
+    ///
+    /// While bound to a different identity it fails with ``ConsentError/validationError(_:)`` before
+    /// the read, and again inside the persist's critical section for a bind that landed during the
+    /// read, so it never stores that identity's view (TRUST-3387).
     ///
     /// Not a building block for a read-then-write caller. A caller that writes or binds after the
     /// read must use ``rehydrateReportingFound`` (which records no sync state) and record the sync
@@ -710,6 +734,14 @@ extension ConsentManager {
         trackingSignal: TrackingSignal = TrackingSignalReader.current(),
         completion: @escaping (Result<ConsentPreferences?, ConsentError>) -> Void
     ) {
+        if let config = currentConfig,
+           let rejection = Self.anotherBoundIdentityError(
+               storage: storage,
+               userHash: try? ConsentService.validatedUserHash(identifier: identifier, config: config)
+           ) {
+            completion(.failure(rejection))
+            return
+        }
         rehydrateReportingFound(
             identifier,
             apiKey: apiKey,
@@ -1250,10 +1282,21 @@ extension ConsentManager {
         case savedDuringRead
     }
 
+    /// The error a standalone rehydrate of `userHash` fails with while the device is bound to a
+    /// different identity, or `nil` when it may run (bound to `userHash`, unbound, or `userHash`
+    /// unknown, which the read rejects on its own). TRUST-3387, decided 2026-12-07: guard it.
+    static func anotherBoundIdentityError(storage: ConsentStorage, userHash: String?) -> ConsentError? {
+        guard let userHash, let bound = storage.loadBoundUserHash(), bound != userHash else { return nil }
+        return .validationError(
+            "the device is bound to another identity; call clearUserIdentifier() or setUserIdentifier() first"
+        )
+    }
+
     /// The standalone rehydrate just stored `syncedLocal`, the reconciled view of a record whose RAW
     /// choice is `syncedRaw`. For the bound identity that is exactly what an adopt by a sync leaves,
-    /// so it is recorded the same way; otherwise the stored view no longer describes the bound
-    /// identity's last sync, so its state is dropped. Runs inside the persist's critical section.
+    /// so it is recorded the same way. On an unbound device there is no last sync to describe, so
+    /// the state is dropped. A different bound identity never gets here
+    /// (``anotherBoundIdentityError(storage:userHash:)``). Runs inside the persist's critical section.
     static func recordStandaloneSyncState(
         storage: ConsentStorage,
         userHash: String?,
