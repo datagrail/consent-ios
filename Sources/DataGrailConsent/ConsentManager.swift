@@ -572,6 +572,13 @@ extension ConsentManager {
         ) { result in
             switch result {
             case let .success(record):
+                // A bind to another identity can land during the read: the standalone call then fails
+                // whatever the record holds, a miss or a signal-only record included.
+                if recordsSyncState,
+                   let rejection = Self.anotherBoundIdentityError(storage: storage, userHash: userHash) {
+                    completion(.failure(rejection))
+                    return
+                }
                 // A miss (no record) writes nothing. A FOUND record is authoritative even when
                 // its cookieOptions map is present-but-empty (answered with zero non-essential
                 // categories) — treating that as a miss would re-prompt a user who already
@@ -626,17 +633,18 @@ extension ConsentManager {
                     // With a `snapshot`, persist only if no logout landed mid-read: the check and the
                     // write are one critical section against the logout (and against a user save).
                     let persisted = try identityGate.ifCurrent(snapshot?.generation) {
+                        // A bind to another identity can also land between the check above and here.
+                        if recordsSyncState,
+                           let rejection = Self.anotherBoundIdentityError(storage: storage, userHash: userHash) {
+                            throw rejection
+                        }
+
                         // Decided before anything is stored, so a kept local choice is never touched.
                         // The CCPA flag is its own register: adopted on either path, keep-local included,
                         // so a category write-through never carries this device's stale flag over a
                         // newer CCPA choice made elsewhere. A setter call that landed mid-read is newer
                         // than the record, so it stays, and so does a bound choice that has not reached
                         // the record yet.
-                        // A bind to another identity can land during the read: check again here.
-                        if recordsSyncState,
-                           let rejection = Self.anotherBoundIdentityError(storage: storage, userHash: userHash) {
-                            throw rejection
-                        }
                         let adoptsRecordCcpa = adoptsCcpaOptout && !identityGate.ccpaChanged(since: snapshot)
                             && (replacesLocal || !storage.loadCcpaWritePending())
                         if let reason = keepsLocal?(outcome) {

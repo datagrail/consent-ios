@@ -372,6 +372,18 @@ extension UniversalConsentResyncTests {
         XCTAssertNil(storage.loadSyncState())
     }
 
+    func testBindToAnotherIdentityDuringAStandaloneRehydrateThatMissesFails() throws {
+        network.getResult = .success(notFound)
+        network.deferGet = true
+        var outcome: Result<Bool, ConsentError>?
+        sut.rehydrateFromUniversalConsent(userB, apiKey: testApiKey, trackingSignal: .authorized) { outcome = $0 }
+
+        storage.saveBoundUserHash(try hash(userA))
+        try XCTUnwrap(network.pendingGetCompletion)(network.getResult)
+
+        assertRejectedAsBoundToAnotherIdentity(try XCTUnwrap(outcome))
+    }
+
     func testStandaloneRehydrateForAnotherIdentityAfterLogoutWorks() throws {
         network.getResult = .success(foundRecordJSON(marketing: true))
         XCTAssertNoThrow(try sync(userA).get())
