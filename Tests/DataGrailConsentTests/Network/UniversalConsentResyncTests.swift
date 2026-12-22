@@ -335,14 +335,53 @@ extension UniversalConsentResyncTests {
         XCTAssertNil(network.lastPostBody)
     }
 
-    func testStandaloneRehydrateForAnotherIdentityClearsTheSyncState() throws {
+    /// TRUST-3387 (decision 2026-12-07, option A): while bound to user A, a standalone rehydrate of
+    /// user B is rejected and changes nothing, so A's next write never carries B's choice.
+    func testStandaloneRehydrateForAnotherIdentityWhileBoundIsRejectedAndChangesNothing() throws {
         network.getResult = .success(foundRecordJSON(marketing: true))
         XCTAssertNoThrow(try sync(userA).get())
+        let preferencesBefore = storage.loadPreferences()
+        let syncStateBefore = try XCTUnwrap(storage.loadSyncState())
 
+        network.getResult = .success(foundRecordJSON(marketing: false))
+        network.methods = []
+        assertRejectedAsBoundToAnotherIdentity(rehydrate(userB))
+
+        XCTAssertEqual(network.methods, [], "nothing is read")
+        XCTAssertEqual(storage.loadPreferences(), preferencesBefore, "local state is unchanged")
+        XCTAssertEqual(storage.loadSyncState(), syncStateBefore, "user A's sync state is unchanged")
+        XCTAssertEqual(storage.loadBoundUserHash(), try hash(userA))
+        XCTAssertFalse(sut.getCcpaOptout())
+
+        XCTAssertNoThrow(try setCcpaOptout(true).get())
+        XCTAssertEqual(network.methods, [.post], "one CCPA-only write, no category write")
+        XCTAssertEqual(writtenCookieOptions(), [:], "user B's categories never reach user A's record")
+    }
+
+    func testBindToAnotherIdentityDuringAStandaloneRehydratePersistsNothing() throws {
+        network.getResult = .success(foundRecordJSON(marketing: true))
+        network.deferGet = true
+        var outcome: Result<Bool, ConsentError>?
+        sut.rehydrateFromUniversalConsent(userB, apiKey: testApiKey, trackingSignal: .authorized) { outcome = $0 }
+
+        storage.saveBoundUserHash(try hash(userA))
+        try XCTUnwrap(network.pendingGetCompletion)(network.getResult)
+
+        assertRejectedAsBoundToAnotherIdentity(try XCTUnwrap(outcome))
+        XCTAssertNil(storage.loadPreferences(), "user B's view is not stored")
+        XCTAssertNil(storage.loadSyncState())
+    }
+
+    func testStandaloneRehydrateForAnotherIdentityAfterLogoutWorks() throws {
+        network.getResult = .success(foundRecordJSON(marketing: true))
+        XCTAssertNoThrow(try sync(userA).get())
+        sut.clearUserIdentifier()
+
+        network.getResult = .success(foundRecordJSON(marketing: false))
         XCTAssertEqual(try rehydrate(userB).get(), true)
 
-        XCTAssertNil(storage.loadSyncState(), "the stored view is no longer what user A's sync left")
-        XCTAssertEqual(storage.loadBoundUserHash(), try hash(userA))
+        XCTAssertEqual(storedMarketing(), false, "user B's record is applied")
+        XCTAssertNil(storage.loadBoundUserHash())
     }
 
     func testLogoutDuringAStandaloneRehydratePersistsNothing() throws {
@@ -494,6 +533,17 @@ extension UniversalConsentResyncTests {
         sut.clearUserIdentifier()
         XCTAssertFalse(storage.loadCcpaWritePending())
         XCTAssertFalse(sut.getCcpaOptout())
+    }
+
+    private func assertRejectedAsBoundToAnotherIdentity(
+        _ outcome: Result<Bool, ConsentError>,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard case let .failure(.validationError(message)) = outcome else {
+            return XCTFail("expected a validationError, got \(outcome)", file: file, line: line)
+        }
+        XCTAssertTrue(message.contains("bound to another identity"), message, file: file, line: line)
     }
 
     private func rehydrate(

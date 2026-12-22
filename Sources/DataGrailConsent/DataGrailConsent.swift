@@ -706,6 +706,12 @@ public extension DataGrailConsent {
     /// the user's cross-device opt-ins. A ``clearUserIdentifier()`` or ``reset()`` during the read
     /// supersedes it: nothing is stored and the call fails.
     ///
+    /// While signed in as a DIFFERENT user, the call fails with ``ConsentError/validationError(_:)``
+    /// and changes nothing. Call ``clearUserIdentifier()`` or
+    /// ``setUserIdentifier(_:apiKey:trackingSignal:getSignature:completion:)`` first, or use
+    /// ``fetchUniversalConsent(_:apiKey:trackingSignal:completion:)`` to read another user's record
+    /// without touching local state.
+    ///
     /// - Parameter completion: `true` when local state was rehydrated from a stored record.
     @available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)
     func rehydrateFromUniversalConsent(

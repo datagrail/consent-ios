@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavior change (TRUST-3387):** `rehydrateFromUniversalConsent` now fails with `.validationError` and changes nothing (no local consent, sync state or CCPA flag) while the device is bound by `setUserIdentifier` to a different identity. Before, it stored the other identity's consent, and the next write for the bound user could send it to the bound user's record. Rehydrate for the bound identity, or on an unbound device, works as before. To switch users, call `clearUserIdentifier()` or `setUserIdentifier()` first. To read another identity's record without changing local state, use `fetchUniversalConsent`. No new error case.
+
 ## [2.0.0] - 2026-11-20
 
 Major release. See "Upgrading to 2.0.0" in the README for upgrade steps.
